@@ -48,19 +48,44 @@
 
     <!-- Main Content -->
     <main class="workspace">
-      <!-- 296x128 E-Ink WYSIWYG Canvas -->
+      <!-- 296x128 / 128x296 E-Ink WYSIWYG Canvas -->
       <section class="canvas-section" aria-label="E-Ink Tag Canvas">
-        <div class="eink-bezel">
+        <!-- Orientation & Flip Bar -->
+        <div class="orientation-bar" aria-label="Screen orientation controls">
+          <div class="segmented-group" role="group" aria-label="Orientation">
+            <button type="button" id="orientLandscapeBtn" class="seg-btn active" aria-pressed="true" title="Landscape 296×128">
+              <svg class="icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="3" y="6" width="18" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2"/>
+              </svg>
+              <span>Landscape</span>
+            </button>
+            <button type="button" id="orientPortraitBtn" class="seg-btn" aria-pressed="false" title="Portrait 128×296">
+              <svg class="icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="6" y="3" width="12" height="18" rx="2" fill="none" stroke="currentColor" stroke-width="2"/>
+              </svg>
+              <span>Portrait</span>
+            </button>
+          </div>
+
+          <button type="button" id="flip180Btn" class="btn-flip" aria-pressed="false" title="Rotate output 180° for upside-down hanging">
+            <svg class="icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46A7.93 7.93 0 0020 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74A7.93 7.93 0 004 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z" fill="currentColor"/>
+            </svg>
+            <span>Flip 180&deg;</span>
+          </button>
+        </div>
+
+        <div id="einkBezel" class="eink-bezel">
           <div class="bezel-header">
-            <span class="bezel-label">2.9&quot; E-INK &middot; 296 &times; 128</span>
+            <span id="bezelLabel" class="bezel-label">2.9&quot; E-INK &middot; 296 &times; 128</span>
             <span id="bezelLed" class="bezel-led" aria-hidden="true"></span>
           </div>
-          <div class="canvas-frame">
+          <div id="canvasFrame" class="canvas-frame">
             <canvas
               id="einkCanvas"
               width="296"
               height="128"
-              aria-label="296 by 128 monochrome e-ink drawing canvas"
+              aria-label="Monochrome e-ink drawing canvas"
             ></canvas>
           </div>
         </div>
@@ -206,11 +231,19 @@
           </label>
           <input type="file" id="imageInput" accept="image/*" class="sr-only">
           <p id="imageFileName" class="helper-text">
-            Choose a logo or photo. Scaled &amp; centered to 296&times;128 automatically.
+            Choose a logo or photo. Scaled &amp; centered to fit the screen automatically.
           </p>
         </div>
 
         <div id="imageControls" class="image-controls is-disabled">
+          <div class="scale-mode-row">
+            <span class="field-label">Image Scaling</span>
+            <div class="size-selector" role="group" aria-label="Image scaling mode">
+              <button type="button" id="scaleFitBtn" class="size-btn active" data-scale-mode="fit" aria-pressed="true" disabled title="Show entire photo without cropping">Fit</button>
+              <button type="button" id="scaleFillBtn" class="size-btn" data-scale-mode="fill" aria-pressed="false" disabled title="Fill entire screen edge-to-edge (center crop)">Fill</button>
+            </div>
+          </div>
+
           <div class="slider-header">
             <label for="thresholdSlider" class="field-label">Contrast / Threshold</label>
             <div class="slider-meta">

@@ -321,6 +321,45 @@ body {
   gap: 10px;
 }
 
+.orientation-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 6px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.btn-flip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 36px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-elevated);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, transform 90ms ease;
+  user-select: none;
+}
+
+.btn-flip:active {
+  transform: scale(0.97);
+}
+
+.btn-flip.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
 .eink-bezel {
   background: var(--bezel-bg);
   border: 1px solid var(--bezel-border);
@@ -363,6 +402,13 @@ body {
   border: 2px solid #0f172a;
   background: var(--eink-paper);
   line-height: 0;
+  transition: width 160ms ease;
+}
+
+.canvas-frame.is-portrait {
+  width: min(200px, calc(45vh * 128 / 296));
+  max-width: 100%;
+  margin: 0 auto;
 }
 
 #einkCanvas {
@@ -375,6 +421,10 @@ body {
   cursor: crosshair;
   image-rendering: pixelated;
   image-rendering: crisp-edges;
+}
+
+#einkCanvas.is-portrait {
+  aspect-ratio: 128 / 296;
 }
 
 /* Drawing Toolbar */
@@ -618,13 +668,28 @@ body {
   border-color: var(--accent);
 }
 
-.preset-thumb {
-  display: block;
+.preset-thumb-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
   width: 100%;
   aspect-ratio: 296 / 128;
   border-radius: 6px;
   border: 1px solid var(--border-strong);
+  background: var(--surface-muted);
+  overflow: hidden;
+  padding: 3px;
+}
+
+.preset-thumb {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
   background: #ffffff;
+  border-radius: 3px;
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.14);
   image-rendering: pixelated;
   object-fit: contain;
 }
@@ -794,6 +859,14 @@ body {
   pointer-events: none;
 }
 
+.scale-mode-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 4px;
+}
+
 .slider-header {
   display: flex;
   align-items: center;
@@ -936,18 +1009,28 @@ body {
 }
 
 .modal-preview-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
   border-radius: 8px;
   overflow: hidden;
   border: 1px solid var(--border-strong);
-  background: #ffffff;
+  background: var(--surface-muted);
+  padding: 6px;
   line-height: 0;
 }
 
 .modal-preview-img {
-  width: 100%;
-  aspect-ratio: 296 / 128;
+  max-width: 100%;
+  max-height: 220px;
+  width: auto;
+  height: auto;
   display: block;
+  background: #ffffff;
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.16);
   image-rendering: pixelated;
+  object-fit: contain;
 }
 
 #savePresetForm {

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bagtag-pwa-v1';
+const CACHE_NAME = 'bagtag-pwa-v2';
 
 const PRECACHE_ASSETS = [
   './',

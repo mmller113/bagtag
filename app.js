@@ -14,15 +14,23 @@
   const CMD_SHOW_SAFE_BOOT = 0x03;
   const CMD_COMMIT = 0xFF;
 
-  const CANVAS_WIDTH = 296;
-  const CANVAS_HEIGHT = 128;
-  const BYTES_PER_ROW = CANVAS_WIDTH / 8; // 37
-  const BITMAP_BYTE_LENGTH = BYTES_PER_ROW * CANVAS_HEIGHT; // 4736
+  // Physical ESP32 e-ink buffer dimensions (always 296x128 over BLE)
+  const PHYSICAL_WIDTH = 296;
+  const PHYSICAL_HEIGHT = 128;
+  const BYTES_PER_ROW = PHYSICAL_WIDTH / 8; // 37
+  const BITMAP_BYTE_LENGTH = BYTES_PER_ROW * PHYSICAL_HEIGHT; // 4736
   const CHUNK_SIZE = 128;
   const TOTAL_CHUNKS = BITMAP_BYTE_LENGTH / CHUNK_SIZE; // 37
 
+  const LANDSCAPE_WIDTH = 296;
+  const LANDSCAPE_HEIGHT = 128;
+  const PORTRAIT_WIDTH = 128;
+  const PORTRAIT_HEIGHT = 296;
+
   const STORAGE_CUSTOM_PRESETS_KEY = 'bagtag_custom_presets_v1';
   const STORAGE_ONE_TAP_KEY = 'bagtag_one_tap_send_v1';
+  const STORAGE_ORIENTATION_KEY = 'bagtag_orientation_v1';
+  const STORAGE_FLIP180_KEY = 'bagtag_flip180_v1';
   const MAX_UNDO_STEPS = 20;
 
   // =========================================================================
@@ -35,6 +43,9 @@
   let isConnected = false;
   let isSending = false;
 
+  let currentOrientation = 'landscape'; // 'landscape' | 'portrait'
+  let flip180 = false;
+
   let drawTool = 'draw'; // 'draw' | 'erase'
   let brushSize = 5;
   let isPointerDrawing = false;
@@ -44,8 +55,14 @@
 
   let selectedFontSize = 24;
 
-  // Original imported image snapshot (296x128 RGB before thresholding)
+  // Active imported image (stored original HTMLImageElement + current scaled RGB buffer)
+  let importedImage = null;
+  let importedImageName = '';
   let importedSourceImageData = null;
+  let imageScaleMode = 'fit'; // 'fit' | 'fill'
+
+  // Tracks if canvas currently shows an untouched built-in preset so toggling orientation re-renders cleanly
+  let activeBuiltinPresetId = null;
 
   let customPresets = [];
   let oneTapSend = false;
@@ -56,11 +73,18 @@
   // =========================================================================
   const canvas = document.getElementById('einkCanvas');
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const canvasFrame = document.getElementById('canvasFrame');
+  const einkBezel = document.getElementById('einkBezel');
+  const bezelLabel = document.getElementById('bezelLabel');
+  const bezelLed = document.getElementById('bezelLed');
+
+  const orientLandscapeBtn = document.getElementById('orientLandscapeBtn');
+  const orientPortraitBtn = document.getElementById('orientPortraitBtn');
+  const flip180Btn = document.getElementById('flip180Btn');
 
   const statusBadge = document.getElementById('statusBadge');
   const statusText = document.getElementById('statusText');
   const statusProgressFill = document.getElementById('statusProgressFill');
-  const bezelLed = document.getElementById('bezelLed');
 
   const connectBtn = document.getElementById('connectBtn');
   const connectBtnText = document.getElementById('connectBtnText');
@@ -84,13 +108,15 @@
   const presetsGrid = document.getElementById('presetsGrid');
 
   const textInput = document.getElementById('textInput');
-  const sizeButtons = Array.from(document.querySelectorAll('.size-btn'));
+  const sizeButtons = Array.from(document.querySelectorAll('.size-btn[data-font-size]'));
   const textClearFirst = document.getElementById('textClearFirst');
   const addTextBtn = document.getElementById('addTextBtn');
 
   const imageInput = document.getElementById('imageInput');
   const imageFileName = document.getElementById('imageFileName');
   const imageControls = document.getElementById('imageControls');
+  const scaleFitBtn = document.getElementById('scaleFitBtn');
+  const scaleFillBtn = document.getElementById('scaleFillBtn');
   const thresholdSlider = document.getElementById('thresholdSlider');
   const thresholdValue = document.getElementById('thresholdValue');
   const resetThresholdBtn = document.getElementById('resetThresholdBtn');
@@ -108,20 +134,178 @@
   const toastEl = document.getElementById('toast');
 
   // =========================================================================
-  // Bitmap Packing (296x128 -> Uint8Array(4736), MSB-first, 1=black, 0=white)
+  // Orientation Helpers
   // =========================================================================
-  function packImageDataToBitmap(imageData) {
+  function getDimsForOrientation(orientation) {
+    return orientation === 'portrait'
+      ? { width: PORTRAIT_WIDTH, height: PORTRAIT_HEIGHT }
+      : { width: LANDSCAPE_WIDTH, height: LANDSCAPE_HEIGHT };
+  }
+
+  function updateBezelLabel() {
+    const dims = `${canvas.width} × ${canvas.height}`;
+    const flipSuffix = flip180 ? ' · 180°' : '';
+    bezelLabel.textContent = `2.9" E-INK · ${dims}${flipSuffix}`;
+  }
+
+  function applyOrientationToDom(orientation) {
+    const { width, height } = getDimsForOrientation(orientation);
+    const isPortrait = orientation === 'portrait';
+
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+
+    canvasFrame.classList.toggle('is-portrait', isPortrait);
+    canvas.classList.toggle('is-portrait', isPortrait);
+    einkBezel.classList.toggle('is-portrait', isPortrait);
+
+    orientLandscapeBtn.classList.toggle('active', !isPortrait);
+    orientLandscapeBtn.setAttribute('aria-pressed', String(!isPortrait));
+    orientPortraitBtn.classList.toggle('active', isPortrait);
+    orientPortraitBtn.setAttribute('aria-pressed', String(isPortrait));
+
+    updateBezelLabel();
+  }
+
+  function syncFlip180Ui() {
+    flip180Btn.classList.toggle('active', flip180);
+    flip180Btn.setAttribute('aria-pressed', String(flip180));
+    updateBezelLabel();
+  }
+
+  function rotateImageData90(srcImageData, toOrientation) {
+    const srcW = srcImageData.width;
+    const srcH = srcImageData.height;
+    const dstDims = getDimsForOrientation(toOrientation);
+    const dst = new ImageData(dstDims.width, dstDims.height);
+    const s = srcImageData.data;
+    const d = dst.data;
+
+    for (let dy = 0; dy < dstDims.height; dy++) {
+      for (let dx = 0; dx < dstDims.width; dx++) {
+        // Right-handed 90-degree integer pixel rotation (no mirroring)
+        let sx;
+        let sy;
+        if (toOrientation === 'portrait') {
+          // Landscape (296x128) -> Portrait (128x296): 90 deg CCW so left edge becomes top
+          sx = dy;
+          sy = srcH - 1 - dx;
+        } else {
+          // Portrait (128x296) -> Landscape (296x128): 90 deg CW inverse
+          sx = srcW - 1 - dy;
+          sy = dx;
+        }
+        const sIdx = (sy * srcW + sx) * 4;
+        const dIdx = (dy * dstDims.width + dx) * 4;
+        d[dIdx] = s[sIdx];
+        d[dIdx + 1] = s[sIdx + 1];
+        d[dIdx + 2] = s[sIdx + 2];
+        d[dIdx + 3] = s[sIdx + 3];
+      }
+    }
+    return dst;
+  }
+
+  function setOrientation(
+    newOrientation,
+    { recordUndo = true, preserveContent = true, persist = true } = {}
+  ) {
+    const normalized = newOrientation === 'portrait' ? 'portrait' : 'landscape';
+    if (normalized === currentOrientation) {
+      return;
+    }
+
+    const prevSnapshot = preserveContent
+      ? ctx.getImageData(0, 0, canvas.width, canvas.height)
+      : null;
+
+    if (recordUndo) {
+      pushUndoState();
+    }
+
+    currentOrientation = normalized;
+    applyOrientationToDom(currentOrientation);
+
+    if (persist) {
+      try {
+        localStorage.setItem(STORAGE_ORIENTATION_KEY, currentOrientation);
+      } catch (_) {
+        // Ignore storage failures
+      }
+    }
+
+    if (preserveContent) {
+      if (importedImage) {
+        rasterizeImportedImageToSource();
+        applyImageThresholdToCanvas();
+      } else if (activeBuiltinPresetId) {
+        const preset = BUILTIN_PRESETS.find((p) => p.id === activeBuiltinPresetId);
+        if (preset) {
+          preset.render(ctx);
+        } else {
+          fillCanvasWhite(ctx);
+        }
+      } else if (prevSnapshot) {
+        const rotated = rotateImageData90(prevSnapshot, currentOrientation);
+        ctx.putImageData(rotated, 0, 0);
+      } else {
+        fillCanvasWhite(ctx);
+      }
+    } else {
+      fillCanvasWhite(ctx);
+    }
+
+    renderPresetsGrid();
+  }
+
+  // =========================================================================
+  // Bitmap Packing (4-Way Pixel-Perfect Rotation -> Physical 296x128 4736B)
+  // Row-major, horizontal, MSB-first, 1 = black, 0 = white
+  // =========================================================================
+  function packImageDataToBitmap(
+    imageData,
+    { orientation = 'landscape', flip180: shouldFlip180 = false } = {}
+  ) {
     const { width, height, data } = imageData;
-    if (width !== CANVAS_WIDTH || height !== CANVAS_HEIGHT) {
-      throw new Error(`Invalid bitmap dimensions: ${width}x${height}`);
+    const isPortrait = orientation === 'portrait';
+    const expectedW = isPortrait ? PORTRAIT_WIDTH : LANDSCAPE_WIDTH;
+    const expectedH = isPortrait ? PORTRAIT_HEIGHT : LANDSCAPE_HEIGHT;
+
+    if (width !== expectedW || height !== expectedH) {
+      throw new Error(
+        `Invalid bitmap dimensions for ${orientation}: expected ${expectedW}x${expectedH}, got ${width}x${height}`
+      );
     }
 
     const buffer = new Uint8Array(BITMAP_BYTE_LENGTH);
-    for (let y = 0; y < CANVAS_HEIGHT; y++) {
-      const rowByteBase = y * BYTES_PER_ROW;
-      const rowPixelBase = y * CANVAS_WIDTH;
-      for (let x = 0; x < CANVAS_WIDTH; x++) {
-        const pIdx = (rowPixelBase + x) * 4;
+
+    for (let py = 0; py < PHYSICAL_HEIGHT; py++) {
+      const rowByteBase = py * BYTES_PER_ROW;
+      for (let px = 0; px < PHYSICAL_WIDTH; px++) {
+        let cx;
+        let cy;
+
+        if (!isPortrait && !shouldFlip180) {
+          // Landscape normal: source 296x128
+          cx = px;
+          cy = py;
+        } else if (!isPortrait && shouldFlip180) {
+          // Landscape flipped 180 deg: source 296x128
+          cx = 295 - px;
+          cy = 127 - py;
+        } else if (isPortrait && !shouldFlip180) {
+          // Portrait normal (90 deg CW right-handed; landscape left edge = portrait top): source 128x296
+          cx = 127 - py;
+          cy = px;
+        } else {
+          // Portrait flipped 180 deg (90 deg CCW right-handed; landscape right edge = portrait top): source 128x296
+          cx = py;
+          cy = 295 - px;
+        }
+
+        const pIdx = (cy * width + cx) * 4;
         const alpha = data[pIdx + 3] / 255;
         const invAlpha = 1 - alpha;
         const r = data[pIdx] * alpha + 255 * invAlpha;
@@ -130,18 +314,22 @@
         const luma = 0.299 * r + 0.587 * g + 0.114 * b;
 
         if (luma < 128) {
-          const byteIndex = rowByteBase + (x >> 3);
-          const bitMask = 0x80 >> (x & 7);
+          const byteIndex = rowByteBase + (px >> 3);
+          const bitMask = 0x80 >> (px & 7);
           buffer[byteIndex] |= bitMask;
         }
       }
     }
+
     return buffer;
   }
 
   function packCanvasToBitmap() {
-    const imageData = ctx.getImageData(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
-    return packImageDataToBitmap(imageData);
+    const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    return packImageDataToBitmap(imageData, {
+      orientation: currentOrientation,
+      flip180
+    });
   }
 
   // =========================================================================
@@ -185,20 +373,25 @@
   // =========================================================================
   // Canvas Utilities & 1-Bit Monochrome Rendering
   // =========================================================================
-  function createOffscreenCanvas() {
+  function createOffscreenCanvas(width = canvas.width, height = canvas.height) {
     const off = document.createElement('canvas');
-    off.width = CANVAS_WIDTH;
-    off.height = CANVAS_HEIGHT;
+    off.width = width;
+    off.height = height;
     return off;
   }
 
   function fillCanvasWhite(targetCtx = ctx) {
     targetCtx.fillStyle = '#ffffff';
-    targetCtx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+    targetCtx.fillRect(0, 0, targetCtx.canvas.width, targetCtx.canvas.height);
   }
 
   function pushUndoState() {
-    const snapshot = ctx.getImageData(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+    const snapshot = {
+      orientation: currentOrientation,
+      width: canvas.width,
+      height: canvas.height,
+      imageData: ctx.getImageData(0, 0, canvas.width, canvas.height)
+    };
     undoStack.push(snapshot);
     if (undoStack.length > MAX_UNDO_STEPS) {
       undoStack.shift();
@@ -209,12 +402,27 @@
   function performUndo() {
     if (undoStack.length === 0) return;
     const prev = undoStack.pop();
-    ctx.putImageData(prev, 0, 0);
+    activeBuiltinPresetId = null;
+
+    if (prev.orientation !== currentOrientation) {
+      currentOrientation = prev.orientation;
+      applyOrientationToDom(currentOrientation);
+      try {
+        localStorage.setItem(STORAGE_ORIENTATION_KEY, currentOrientation);
+      } catch (_) {
+        // Ignore storage failures
+      }
+      renderPresetsGrid();
+    }
+
+    ctx.putImageData(prev.imageData, 0, 0);
     undoBtn.disabled = undoStack.length === 0;
   }
 
   function snapToMonochrome(targetCtx, threshold = 128) {
-    const img = targetCtx.getImageData(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+    const w = targetCtx.canvas.width;
+    const h = targetCtx.canvas.height;
+    const img = targetCtx.getImageData(0, 0, w, h);
     const d = img.data;
     for (let i = 0; i < d.length; i += 4) {
       const luma = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
@@ -278,34 +486,24 @@
 
   function getCanvasCoords(event) {
     const rect = canvas.getBoundingClientRect();
-    const scaleX = CANVAS_WIDTH / rect.width;
-    const scaleY = CANVAS_HEIGHT / rect.height;
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
     return {
-      x: Math.max(0, Math.min(CANVAS_WIDTH - 1, (event.clientX - rect.left) * scaleX)),
-      y: Math.max(0, Math.min(CANVAS_HEIGHT - 1, (event.clientY - rect.top) * scaleY))
+      x: Math.max(0, Math.min(canvas.width - 1, (event.clientX - rect.left) * scaleX)),
+      y: Math.max(0, Math.min(canvas.height - 1, (event.clientY - rect.top) * scaleY))
     };
   }
 
   // =========================================================================
-  // Built-In Screen Renderers (Delta Safe Screen & Quick-Fire Starters)
+  // Built-In Screen Renderers (Landscape 296x128 & Portrait 128x296)
   // =========================================================================
-  function renderSafeDeltaScreen(targetCtx = ctx) {
-    fillCanvasWhite(targetCtx);
+  function drawDeltaWidget(targetCtx, cx, topY, halfW, height) {
+    const midY = topY + Math.round(height * 0.68);
+    const botY = topY + height;
 
-    // Subtle crisp frame
-    targetCtx.strokeStyle = '#000000';
-    targetCtx.lineWidth = 2;
-    targetCtx.strokeRect(4, 4, CANVAS_WIDTH - 8, CANVAS_HEIGHT - 8);
-
-    // Crisp geometric Delta widget (left side)
-    const cx = 62;
-    const topY = 22;
-    const midY = 74;
-    const botY = 98;
-    const halfW = 38;
-
-    // Upper left facet (solid black)
     targetCtx.fillStyle = '#000000';
+
+    // Upper left facet
     targetCtx.beginPath();
     targetCtx.moveTo(cx, topY);
     targetCtx.lineTo(cx - halfW, botY - 8);
@@ -313,7 +511,7 @@
     targetCtx.closePath();
     targetCtx.fill();
 
-    // Upper right facet (solid black, distinct center split)
+    // Upper right facet
     targetCtx.beginPath();
     targetCtx.moveTo(cx + 2, topY + 2);
     targetCtx.lineTo(cx + halfW, botY - 8);
@@ -335,34 +533,75 @@
     targetCtx.lineTo(cx + 2, botY + 4);
     targetCtx.closePath();
     targetCtx.fill();
+  }
 
-    // Vertical divider
-    targetCtx.fillRect(114, 24, 2, 80);
+  function renderSafeDeltaScreen(targetCtx = ctx) {
+    const w = targetCtx.canvas.width;
+    const h = targetCtx.canvas.height;
+    fillCanvasWhite(targetCtx);
 
-    // "DELTA" title + "Powered On" subtitle
-    targetCtx.fillStyle = '#000000';
-    targetCtx.textAlign = 'left';
-    targetCtx.textBaseline = 'alphabetic';
-    targetCtx.font = '800 34px "Arial Black", Impact, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-    targetCtx.fillText('DELTA', 128, 66);
+    targetCtx.strokeStyle = '#000000';
+    targetCtx.lineWidth = 2;
+    targetCtx.strokeRect(4, 4, w - 8, h - 8);
 
-    targetCtx.fillRect(128, 74, 146, 2);
+    if (h > w) {
+      // Portrait 128x296 layout
+      drawDeltaWidget(targetCtx, Math.round(w / 2), 34, 40, 82);
 
-    targetCtx.font = '700 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-    targetCtx.fillText('Powered On', 128, 99);
+      // Horizontal divider
+      targetCtx.fillStyle = '#000000';
+      targetCtx.fillRect(20, 144, w - 40, 2);
+
+      // Centered "DELTA" + rule + "Powered On"
+      targetCtx.textAlign = 'center';
+      targetCtx.textBaseline = 'alphabetic';
+      targetCtx.font =
+        '800 28px "Arial Black", Impact, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      targetCtx.fillText('DELTA', Math.round(w / 2), 192);
+
+      targetCtx.fillRect(24, 206, w - 48, 2);
+
+      targetCtx.font =
+        '700 17px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+      targetCtx.fillText('Powered On', Math.round(w / 2), 236);
+    } else {
+      // Landscape 296x128 layout
+      drawDeltaWidget(targetCtx, 62, 22, 38, 76);
+
+      // Vertical divider
+      targetCtx.fillStyle = '#000000';
+      targetCtx.fillRect(114, 24, 2, 80);
+
+      // "DELTA" title + "Powered On" subtitle
+      targetCtx.textAlign = 'left';
+      targetCtx.textBaseline = 'alphabetic';
+      targetCtx.font =
+        '800 34px "Arial Black", Impact, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      targetCtx.fillText('DELTA', 128, 66);
+
+      targetCtx.fillRect(128, 74, 146, 2);
+
+      targetCtx.font =
+        '700 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+      targetCtx.fillText('Powered On', 128, 99);
+    }
 
     snapToMonochrome(targetCtx, 155);
   }
 
   function renderFramedMessage(message, targetCtx = ctx, fontSize = 26) {
+    const w = targetCtx.canvas.width;
+    const h = targetCtx.canvas.height;
     fillCanvasWhite(targetCtx);
 
-    // Bold e-ink border card
     targetCtx.strokeStyle = '#000000';
     targetCtx.lineWidth = 3;
-    targetCtx.strokeRect(5, 5, CANVAS_WIDTH - 10, CANVAS_HEIGHT - 10);
+    targetCtx.strokeRect(5, 5, w - 10, h - 10);
 
-    renderWrappedTextToContext(targetCtx, message, fontSize, 18);
+    const isPortrait = h > w;
+    const adjustedFont = isPortrait ? Math.min(fontSize, 24) : fontSize;
+    const padX = isPortrait ? 12 : 18;
+    renderWrappedTextToContext(targetCtx, message, adjustedFont, padX);
     snapToMonochrome(targetCtx, 160);
   }
 
@@ -383,7 +622,6 @@
           lines.push(currentLine);
           currentLine = '';
         }
-        // Break overly long single word cleanly by character
         if (targetCtx.measureText(word).width > maxWidth) {
           let chunk = '';
           for (const ch of word) {
@@ -408,15 +646,16 @@
   }
 
   function renderWrappedTextToContext(targetCtx, rawText, requestedFontSize, paddingX = 12) {
-    const maxWidth = CANVAS_WIDTH - paddingX * 2;
-    const maxHeight = CANVAS_HEIGHT - 16;
+    const w = targetCtx.canvas.width;
+    const h = targetCtx.canvas.height;
+    const maxWidth = w - paddingX * 2;
+    const maxHeight = h - 18;
     const paragraphs = rawText.replace(/\r\n/g, '\n').split('\n');
 
     let fontSize = requestedFontSize;
     let lines = [];
     let lineHeight = 0;
 
-    // Auto-shrink gently if text exceeds vertical bounds
     while (fontSize >= 12) {
       targetCtx.font = `800 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
       lines = [];
@@ -435,10 +674,10 @@
     targetCtx.textBaseline = 'middle';
 
     const totalHeight = lines.length * lineHeight;
-    const startY = Math.round((CANVAS_HEIGHT - totalHeight) / 2 + lineHeight / 2);
+    const startY = Math.round((h - totalHeight) / 2 + lineHeight / 2);
 
     lines.forEach((line, index) => {
-      targetCtx.fillText(line, CANVAS_WIDTH / 2, startY + index * lineHeight);
+      targetCtx.fillText(line, w / 2, startY + index * lineHeight);
     });
   }
 
@@ -451,19 +690,22 @@
     }
 
     pushUndoState();
+    activeBuiltinPresetId = null;
+    if (textClearFirst.checked) {
+      clearImportedImageState();
+    }
 
-    const off = createOffscreenCanvas();
+    const off = createOffscreenCanvas(canvas.width, canvas.height);
     const offCtx = off.getContext('2d', { willReadFrequently: true });
     fillCanvasWhite(offCtx);
-    renderWrappedTextToContext(offCtx, raw, selectedFontSize, 12);
+    renderWrappedTextToContext(offCtx, raw, selectedFontSize, 10);
     snapToMonochrome(offCtx, 160);
 
     if (textClearFirst.checked) {
       ctx.drawImage(off, 0, 0);
     } else {
-      // Overlay only black text pixels onto current canvas
-      const src = offCtx.getImageData(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
-      const dst = ctx.getImageData(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+      const src = offCtx.getImageData(0, 0, canvas.width, canvas.height);
+      const dst = ctx.getImageData(0, 0, canvas.width, canvas.height);
       for (let i = 0; i < src.data.length; i += 4) {
         if (src.data[i] === 0) {
           dst.data[i] = 0;
@@ -479,24 +721,80 @@
   }
 
   // =========================================================================
-  // Gallery Image Importer (Live Threshold 0-255 + Invert)
+  // Gallery Image Importer (Fit / Fill + Threshold 0-255 + Invert + Auto-Portrait)
   // =========================================================================
   function setImageControlsEnabled(enabled) {
     imageControls.classList.toggle('is-disabled', !enabled);
+    scaleFitBtn.disabled = !enabled;
+    scaleFillBtn.disabled = !enabled;
     thresholdSlider.disabled = !enabled;
     resetThresholdBtn.disabled = !enabled;
     invertToggle.disabled = !enabled;
   }
 
+  function syncScaleModeUi() {
+    const isFit = imageScaleMode === 'fit';
+    scaleFitBtn.classList.toggle('active', isFit);
+    scaleFitBtn.setAttribute('aria-pressed', String(isFit));
+    scaleFillBtn.classList.toggle('active', !isFit);
+    scaleFillBtn.setAttribute('aria-pressed', String(!isFit));
+  }
+
+  function clearImportedImageState() {
+    importedImage = null;
+    importedImageName = '';
+    importedSourceImageData = null;
+    imageFileName.textContent =
+      'Choose a logo or photo. Scaled & centered automatically.';
+    setImageControlsEnabled(false);
+  }
+
+  function rasterizeImportedImageToSource() {
+    if (!importedImage) return;
+
+    const targetW = canvas.width;
+    const targetH = canvas.height;
+    const imgW = importedImage.naturalWidth || importedImage.width;
+    const imgH = importedImage.naturalHeight || importedImage.height;
+
+    const off = createOffscreenCanvas(targetW, targetH);
+    const offCtx = off.getContext('2d', { willReadFrequently: true });
+    fillCanvasWhite(offCtx);
+
+    const scale =
+      imageScaleMode === 'fill'
+        ? Math.max(targetW / imgW, targetH / imgH)
+        : Math.min(targetW / imgW, targetH / imgH);
+
+    const drawW = Math.round(imgW * scale);
+    const drawH = Math.round(imgH * scale);
+    const offsetX = Math.round((targetW - drawW) / 2);
+    const offsetY = Math.round((targetH - drawH) / 2);
+
+    offCtx.imageSmoothingEnabled = true;
+    offCtx.imageSmoothingQuality = 'high';
+    offCtx.drawImage(importedImage, offsetX, offsetY, drawW, drawH);
+
+    importedSourceImageData = offCtx.getImageData(0, 0, targetW, targetH);
+  }
+
   function applyImageThresholdToCanvas() {
     if (!importedSourceImageData) return;
+
+    // Ensure source matches current canvas dimensions
+    if (
+      importedSourceImageData.width !== canvas.width ||
+      importedSourceImageData.height !== canvas.height
+    ) {
+      rasterizeImportedImageToSource();
+    }
 
     const threshold = parseInt(thresholdSlider.value, 10);
     const invert = invertToggle.checked;
     thresholdValue.textContent = String(threshold);
 
     const src = importedSourceImageData.data;
-    const out = ctx.createImageData(CANVAS_WIDTH, CANVAS_HEIGHT);
+    const out = ctx.createImageData(canvas.width, canvas.height);
     const dst = out.data;
 
     for (let i = 0; i < src.length; i += 4) {
@@ -525,28 +823,36 @@
       URL.revokeObjectURL(objectUrl);
 
       pushUndoState();
+      activeBuiltinPresetId = null;
 
-      // Scale & center onto 296x128 white background preserving aspect ratio
-      const off = createOffscreenCanvas();
-      const offCtx = off.getContext('2d', { willReadFrequently: true });
-      fillCanvasWhite(offCtx);
+      importedImage = img;
+      importedImageName = file.name;
 
-      const scale = Math.min(CANVAS_WIDTH / img.width, CANVAS_HEIGHT / img.height);
-      const drawW = Math.round(img.width * scale);
-      const drawH = Math.round(img.height * scale);
-      const offsetX = Math.round((CANVAS_WIDTH - drawW) / 2);
-      const offsetY = Math.round((CANVAS_HEIGHT - drawH) / 2);
+      const natW = img.naturalWidth || img.width;
+      const natH = img.naturalHeight || img.height;
+      let autoSwitchedToPortrait = false;
 
-      offCtx.imageSmoothingEnabled = true;
-      offCtx.imageSmoothingQuality = 'high';
-      offCtx.drawImage(img, offsetX, offsetY, drawW, drawH);
+      if (natH > natW && currentOrientation === 'landscape') {
+        autoSwitchedToPortrait = true;
+        setOrientation('portrait', {
+          recordUndo: false,
+          preserveContent: false,
+          persist: true
+        });
+      }
 
-      importedSourceImageData = offCtx.getImageData(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
-
-      imageFileName.textContent = `Loaded: ${file.name} (${img.width}×${img.height})`;
+      rasterizeImportedImageToSource();
       setImageControlsEnabled(true);
+      syncScaleModeUi();
       applyImageThresholdToCanvas();
-      showToast('Image loaded — adjust contrast if needed');
+
+      if (autoSwitchedToPortrait) {
+        imageFileName.textContent = `Loaded: ${importedImageName} (${natW}×${natH}) — switched to Portrait mode`;
+        showToast('Portrait photo detected — switched to Portrait mode', 3000);
+      } else {
+        imageFileName.textContent = `Loaded: ${importedImageName} (${natW}×${natH})`;
+        showToast('Image loaded — adjust Fit/Fill or contrast');
+      }
     };
 
     img.onerror = () => {
@@ -586,7 +892,8 @@
 
   function generatePresetThumbnail(preset) {
     if (preset.dataUrl) return preset.dataUrl;
-    const off = createOffscreenCanvas();
+    const { width, height } = getDimsForOrientation(currentOrientation);
+    const off = createOffscreenCanvas(width, height);
     const offCtx = off.getContext('2d', { willReadFrequently: true });
     preset.render(offCtx);
     return off.toDataURL('image/png');
@@ -598,9 +905,18 @@
       if (savedPresetsRaw) {
         const parsed = JSON.parse(savedPresetsRaw);
         if (Array.isArray(parsed)) {
-          customPresets = parsed.filter(
-            (p) => p && typeof p.id === 'string' && typeof p.label === 'string' && typeof p.dataUrl === 'string'
-          );
+          customPresets = parsed
+            .filter(
+              (p) =>
+                p &&
+                typeof p.id === 'string' &&
+                typeof p.label === 'string' &&
+                typeof p.dataUrl === 'string'
+            )
+            .map((p) => ({
+              ...p,
+              orientation: p.orientation === 'portrait' ? 'portrait' : 'landscape'
+            }));
         }
       }
     } catch (_) {
@@ -612,6 +928,19 @@
       oneTapToggle.checked = oneTapSend;
     } catch (_) {
       oneTapSend = false;
+    }
+
+    try {
+      const savedOrient = localStorage.getItem(STORAGE_ORIENTATION_KEY);
+      currentOrientation = savedOrient === 'portrait' ? 'portrait' : 'landscape';
+    } catch (_) {
+      currentOrientation = 'landscape';
+    }
+
+    try {
+      flip180 = localStorage.getItem(STORAGE_FLIP180_KEY) === 'true';
+    } catch (_) {
+      flip180 = false;
     }
   }
 
@@ -627,15 +956,27 @@
 
   async function applyPreset(preset) {
     pushUndoState();
+    clearImportedImageState();
 
     if (preset.builtin && typeof preset.render === 'function') {
+      activeBuiltinPresetId = preset.id;
       preset.render(ctx);
     } else if (preset.dataUrl) {
+      activeBuiltinPresetId = null;
+      const targetOrient = preset.orientation === 'portrait' ? 'portrait' : 'landscape';
+      if (targetOrient !== currentOrientation) {
+        setOrientation(targetOrient, {
+          recordUndo: false,
+          preserveContent: false,
+          persist: true
+        });
+      }
+
       await new Promise((resolve, reject) => {
         const img = new Image();
         img.onload = () => {
           fillCanvasWhite(ctx);
-          ctx.drawImage(img, 0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
           snapToMonochrome(ctx, 128);
           resolve();
         };
@@ -645,7 +986,7 @@
     }
 
     if (oneTapSend && isConnected && !isSending) {
-      if (preset.isSafeBoot) {
+      if (preset.isSafeBoot && currentOrientation === 'landscape' && !flip180) {
         await sendSafeBootCommand({ updateCanvas: false });
       } else {
         await sendCanvasToTag(CMD_START_PARTIAL);
@@ -676,10 +1017,14 @@
       card.setAttribute('tabindex', '0');
       card.setAttribute('aria-label', `Load preset ${preset.label}`);
 
+      const stage = document.createElement('div');
+      stage.className = 'preset-thumb-stage';
+
       const thumb = document.createElement('img');
       thumb.className = 'preset-thumb';
       thumb.alt = preset.label;
       thumb.src = generatePresetThumbnail(preset);
+      stage.appendChild(thumb);
 
       const meta = document.createElement('div');
       meta.className = 'preset-meta';
@@ -690,11 +1035,15 @@
 
       const tagEl = document.createElement('span');
       tagEl.className = 'preset-tag';
-      tagEl.textContent = preset.builtin ? 'Starter' : 'Saved';
+      if (preset.builtin) {
+        tagEl.textContent = 'Starter';
+      } else {
+        tagEl.textContent = preset.orientation === 'portrait' ? 'Portrait' : 'Saved';
+      }
 
       meta.appendChild(nameEl);
       meta.appendChild(tagEl);
-      card.appendChild(thumb);
+      card.appendChild(stage);
       card.appendChild(meta);
 
       if (!preset.builtin) {
@@ -826,6 +1175,15 @@
   async function sendSafeBootCommand({ updateCanvas = true } = {}) {
     if (updateCanvas) {
       pushUndoState();
+      clearImportedImageState();
+      if (currentOrientation !== 'landscape') {
+        setOrientation('landscape', {
+          recordUndo: false,
+          preserveContent: false,
+          persist: true
+        });
+      }
+      activeBuiltinPresetId = 'builtin-safe-delta';
       renderSafeDeltaScreen(ctx);
     }
 
@@ -932,13 +1290,40 @@
     sendCanvasToTag(CMD_START_FULL);
   });
 
-  // Pointer drawing on 296x128 canvas
+  // Orientation & Flip 180 controls
+  orientLandscapeBtn.addEventListener('click', () => {
+    if (currentOrientation !== 'landscape') {
+      setOrientation('landscape');
+      showToast('Switched to Landscape (296×128)');
+    }
+  });
+
+  orientPortraitBtn.addEventListener('click', () => {
+    if (currentOrientation !== 'portrait') {
+      setOrientation('portrait');
+      showToast('Switched to Portrait (128×296)');
+    }
+  });
+
+  flip180Btn.addEventListener('click', () => {
+    flip180 = !flip180;
+    syncFlip180Ui();
+    try {
+      localStorage.setItem(STORAGE_FLIP180_KEY, String(flip180));
+    } catch (_) {
+      // Ignore storage failures
+    }
+    showToast(flip180 ? 'Flip 180° ON — output rotated' : 'Flip 180° OFF');
+  });
+
+  // Pointer drawing on canvas (dynamic Landscape/Portrait resolution)
   canvas.addEventListener('pointerdown', (event) => {
     if (event.button !== undefined && event.button !== 0 && event.pointerType === 'mouse') {
       return;
     }
     event.preventDefault();
     pushUndoState();
+    activeBuiltinPresetId = null;
     isPointerDrawing = true;
     activePointerId = event.pointerId;
     canvas.setPointerCapture(event.pointerId);
@@ -1009,6 +1394,8 @@
 
   clearBtn.addEventListener('click', () => {
     pushUndoState();
+    activeBuiltinPresetId = null;
+    clearImportedImageState();
     fillCanvasWhite(ctx);
     showToast('Canvas cleared');
   });
@@ -1050,8 +1437,27 @@
     if (file) {
       handleImageFileSelected(file);
     }
-    // Reset input value so re-picking the same file still fires change
     imageInput.value = '';
+  });
+
+  scaleFitBtn.addEventListener('click', () => {
+    if (imageScaleMode === 'fit') return;
+    imageScaleMode = 'fit';
+    syncScaleModeUi();
+    if (importedImage) {
+      rasterizeImportedImageToSource();
+      applyImageThresholdToCanvas();
+    }
+  });
+
+  scaleFillBtn.addEventListener('click', () => {
+    if (imageScaleMode === 'fill') return;
+    imageScaleMode = 'fill';
+    syncScaleModeUi();
+    if (importedImage) {
+      rasterizeImportedImageToSource();
+      applyImageThresholdToCanvas();
+    }
   });
 
   thresholdSlider.addEventListener('input', applyImageThresholdToCanvas);
@@ -1098,6 +1504,7 @@
       label,
       builtin: false,
       isSafeBoot: false,
+      orientation: currentOrientation,
       dataUrl: canvas.toDataURL('image/png')
     };
 
@@ -1117,9 +1524,12 @@
   function registerServiceWorker() {
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js').catch(() => {
-          // Ignore registration errors on unsupported origins (e.g. file://)
-        });
+        navigator.serviceWorker
+          .register('./sw.js')
+          .then((reg) => reg.update().catch(() => {}))
+          .catch(() => {
+            // Ignore registration errors on unsupported origins (e.g. file://)
+          });
       });
     }
   }
@@ -1129,6 +1539,10 @@
   // =========================================================================
   function init() {
     loadPersistedSettings();
+    applyOrientationToDom(currentOrientation);
+    syncFlip180Ui();
+    syncScaleModeUi();
+    activeBuiltinPresetId = 'builtin-safe-delta';
     renderSafeDeltaScreen(ctx);
     renderPresetsGrid();
     setStatus('Disconnected', 'disconnected', 0);
