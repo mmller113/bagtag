@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0e131a" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f2f4f7" media="(prefers-color-scheme: light)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="description" content="Offline Web Bluetooth E-Ink Baggage Tag Controller">
+  <title>BagTag</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+  <link rel="apple-touch-icon" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Connection Bar -->
+    <header class="top-bar">
+      <div class="brand-status">
+        <div class="brand-row">
+          <span class="brand-title">BagTag</span>
+          <span id="statusBadge" class="status-badge status-disconnected" role="status" aria-live="polite">
+            <span class="status-progress-fill" id="statusProgressFill" aria-hidden="true"></span>
+            <span class="status-dot" aria-hidden="true"></span>
+            <span class="status-text" id="statusText">Disconnected</span>
+          </span>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <button type="button" id="safeBootBtn" class="btn btn-safe" title="Load Delta Safe Screen (sends 0x03 if connected)">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 3L3 19h18L12 3zm0 4.3L17.4 17H6.6L12 7.3z" fill="currentColor"/>
+          </svg>
+          <span>Safe Boot</span>
+        </button>
+
+        <button type="button" id="connectBtn" class="btn btn-connect">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M17.71 7.71L12 2h-1v7.59L6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 11 14.41V22h1l5.71-5.71-4.3-4.29 4.3-4.29zM13 5.83l1.88 1.88L13 9.59V5.83zm1.88 10.46L13 18.17v-3.76l1.88 1.88z" fill="currentColor"/>
+          </svg>
+          <span id="connectBtnText">Connect</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="workspace">
+      <!-- 296x128 E-Ink WYSIWYG Canvas -->
+      <section class="canvas-section" aria-label="E-Ink Tag Canvas">
+        <div class="eink-bezel">
+          <div class="bezel-header">
+            <span class="bezel-label">2.9&quot; E-INK &middot; 296 &times; 128</span>
+            <span id="bezelLed" class="bezel-led" aria-hidden="true"></span>
+          </div>
+          <div class="canvas-frame">
+            <canvas
+              id="einkCanvas"
+              width="296"
+              height="128"
+              aria-label="296 by 128 monochrome e-ink drawing canvas"
+            ></canvas>
+          </div>
+        </div>
+
+        <!-- Drawing Controls Bar -->
+        <div class="draw-toolbar" aria-label="Drawing tools">
+          <div class="segmented-group" role="group" aria-label="Draw or Erase">
+            <button type="button" id="toolDrawBtn" class="seg-btn active" aria-pressed="true" title="Draw (Black ink)">
+              <svg class="icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 000-1.41l-2.34-2.34a1 1 0 00-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z" fill="currentColor"/>
+              </svg>
+              <span>Draw</span>
+            </button>
+            <button type="button" id="toolEraseBtn" class="seg-btn" aria-pressed="false" title="Erase (White ink)">
+              <svg class="icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M16.24 3.56l4.95 4.94c.78.79.78 2.05 0 2.84L12 20.53a4.008 4.008 0 01-5.66 0L2.81 17c-.78-.79-.78-2.05 0-2.84l10.6-10.6c.79-.78 2.05-.78 2.83 0zM4.22 15.58l3.54 3.53c.78.79 2.04.79 2.83 0l3.53-3.53-4.95-4.95-4.95 4.95z" fill="currentColor"/>
+              </svg>
+              <span>Erase</span>
+            </button>
+          </div>
+
+          <div class="brush-group" role="group" aria-label="Brush size">
+            <button type="button" class="brush-btn" data-brush="2" aria-pressed="false" title="Small brush (2px)">
+              <span class="brush-dot brush-dot-sm"></span>
+              <span class="sr-only">Small</span>
+            </button>
+            <button type="button" class="brush-btn active" data-brush="5" aria-pressed="true" title="Medium brush (5px)">
+              <span class="brush-dot brush-dot-md"></span>
+              <span class="sr-only">Medium</span>
+            </button>
+            <button type="button" class="brush-btn" data-brush="10" aria-pressed="false" title="Large brush (10px)">
+              <span class="brush-dot brush-dot-lg"></span>
+              <span class="sr-only">Large</span>
+            </button>
+          </div>
+
+          <div class="canvas-actions">
+            <button type="button" id="undoBtn" class="icon-btn" disabled title="Undo last change" aria-label="Undo">
+              <svg class="icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z" fill="currentColor"/>
+              </svg>
+            </button>
+            <button type="button" id="clearBtn" class="icon-btn icon-btn-danger" title="Clear canvas to white" aria-label="Clear canvas">
+              <svg class="icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M6 19a2 2 0 002 2h8a2 2 0 002-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z" fill="currentColor"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tool Tabs -->
+      <nav class="tab-bar" role="tablist" aria-label="Editor panels">
+        <button
+          type="button"
+          id="tabPresets"
+          class="tab-btn active"
+          role="tab"
+          aria-selected="true"
+          aria-controls="panelPresets"
+          data-tab="presets"
+        >
+          Presets
+        </button>
+        <button
+          type="button"
+          id="tabText"
+          class="tab-btn"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panelText"
+          data-tab="text"
+        >
+          Text
+        </button>
+        <button
+          type="button"
+          id="tabImage"
+          class="tab-btn"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panelImage"
+          data-tab="image"
+        >
+          Image
+        </button>
+      </nav>
+
+      <!-- Panel: Quick-Fire Presets -->
+      <section id="panelPresets" class="tool-panel active" role="tabpanel" aria-labelledby="tabPresets">
+        <div class="panel-header">
+          <label class="toggle-inline" for="oneTapToggle">
+            <input type="checkbox" id="oneTapToggle" class="toggle-input">
+            <span class="toggle-track" aria-hidden="true"></span>
+            <span class="toggle-label">One-tap send</span>
+          </label>
+          <button type="button" id="savePresetBtn" class="btn btn-outline-sm">
+            + Save as Preset
+          </button>
+        </div>
+
+        <div id="presetsGrid" class="presets-grid" aria-label="Saved presets"></div>
+      </section>
+
+      <!-- Panel: Text Tool -->
+      <section id="panelText" class="tool-panel" role="tabpanel" aria-labelledby="tabText" hidden>
+        <div class="field-group">
+          <label for="textInput" class="field-label">Message Text</label>
+          <textarea
+            id="textInput"
+            class="text-input"
+            rows="3"
+            placeholder="Type your tag message...&#10;Press Enter for a new line"
+          ></textarea>
+        </div>
+
+        <div class="text-options-row">
+          <div class="size-selector" role="group" aria-label="Font size">
+            <button type="button" class="size-btn" data-font-size="16" aria-pressed="false">Small</button>
+            <button type="button" class="size-btn active" data-font-size="24" aria-pressed="true">Medium</button>
+            <button type="button" class="size-btn" data-font-size="34" aria-pressed="false">Large</button>
+          </div>
+
+          <label class="checkbox-inline" for="textClearFirst">
+            <input type="checkbox" id="textClearFirst" checked>
+            <span>Clear first</span>
+          </label>
+        </div>
+
+        <button type="button" id="addTextBtn" class="btn btn-primary btn-block">
+          Add Text to Canvas
+        </button>
+      </section>
+
+      <!-- Panel: Gallery Image Importer -->
+      <section id="panelImage" class="tool-panel" role="tabpanel" aria-labelledby="tabImage" hidden>
+        <div class="image-upload-row">
+          <label for="imageInput" class="btn btn-primary btn-block file-picker-btn">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M21 19V5a2 2 0 00-2-2H5a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z" fill="currentColor"/>
+            </svg>
+            <span>Load Image from Gallery</span>
+          </label>
+          <input type="file" id="imageInput" accept="image/*" class="sr-only">
+          <p id="imageFileName" class="helper-text">
+            Choose a logo or photo. Scaled &amp; centered to 296&times;128 automatically.
+          </p>
+        </div>
+
+        <div id="imageControls" class="image-controls is-disabled">
+          <div class="slider-header">
+            <label for="thresholdSlider" class="field-label">Contrast / Threshold</label>
+            <div class="slider-meta">
+              <span id="thresholdValue" class="mono-badge">128</span>
+              <button type="button" id="resetThresholdBtn" class="link-btn" disabled>Reset</button>
+            </div>
+          </div>
+          <input
+            type="range"
+            id="thresholdSlider"
+            class="range-slider"
+            min="0"
+            max="255"
+            value="128"
+            disabled
+          >
+          <div class="slider-ticks" aria-hidden="true">
+            <span>Lighter (0)</span>
+            <span>128</span>
+            <span>Darker (255)</span>
+          </div>
+
+          <div class="invert-row">
+            <label class="toggle-inline" for="invertToggle">
+              <input type="checkbox" id="invertToggle" class="toggle-input" disabled>
+              <span class="toggle-track" aria-hidden="true"></span>
+              <span class="toggle-label">Invert Colors (White on Black)</span>
+            </label>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Send Controls -->
+    <footer class="bottom-bar">
+      <button type="button" id="sendFastBtn" class="btn btn-send-fast">
+        <span class="send-btn-main">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M7 2v11h3v9l7-12h-4l4-8z" fill="currentColor"/>
+          </svg>
+          <span>Send (Fast)</span>
+        </span>
+        <span class="send-btn-sub">Partial refresh</span>
+      </button>
+
+      <button type="button" id="sendFullBtn" class="btn btn-send-full">
+        <span class="send-btn-main">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M17.65 6.35A7.958 7.958 0 0012 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0112 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z" fill="currentColor"/>
+          </svg>
+          <span>Clean Screen (Full)</span>
+        </span>
+        <span class="send-btn-sub">Clears ghosting</span>
+      </button>
+    </footer>
+  </div>
+
+  <!-- Save Preset Modal -->
+  <div id="savePresetModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-card">
+      <h2 id="modalTitle" class="modal-title">Save Current Screen as Preset</h2>
+      <div class="modal-preview-wrap">
+        <img id="modalPreviewImg" class="modal-preview-img" alt="Preview of canvas to save">
+      </div>
+      <form id="savePresetForm">
+        <label for="presetLabelInput" class="field-label">Preset Label</label>
+        <input
+          type="text"
+          id="presetLabelInput"
+          class="text-input single-line"
+          maxlength="28"
+          placeholder="e.g., Gate Check, Crew Bag"
+          autocomplete="off"
+          required
+        >
+        <div class="modal-actions">
+          <button type="button" id="cancelPresetModalBtn" class="btn btn-secondary">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Preset</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Feedback -->
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
